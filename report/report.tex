@@ -1,0 +1,359 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{booktabs}
+\usepackage{dblfloatfix}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tabularx}
+\usepackage{placeins}
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+\usepackage{tikz}
+\usepackage{float}
+\usetikzlibrary{arrows.meta, positioning, shapes.geometric}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{booktabs}
+\usepackage{float}
+\usetikzlibrary{arrows.meta, positioning, shapes.geometric}
+\begin{document}
+
+\title{Automated Cardiac MRI Pipeline for ED/ES Detection\\
+
+}
+
+\author{\IEEEauthorblockN{Yassmin Abdelaziz}
+\IEEEauthorblockA{\textit{University of Alberta} \\
+\textit{safwatab@ualberta.ca}}}
+
+\maketitle
+
+\begin{abstract}
+
+Heart failure is the leading cause of death according to recent years statistics, so it should be diagnosed and assessed in the most accurate way. In this report, I held a fair comparison between classical and machine learning segmentation methods to segment the left ventricle from MRI images. The classical method used is a modified region-based Chan-Vese active contour. The machine learning model is chosen based on a study of some modifications in the U-Net model network architecture. The best-performing method is used to detect the End-systolic and end-diastolic frames from the full 3D cine volume, which will be used later for calculating the ejection fraction.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Segmentation, Active contour, U-net, Ejection fraction
+\end{IEEEkeywords}
+\section{Introduction}
+Heart failure is a major global health burden characterized by the heart’s inability to pump sufficient blood to meet the body’s metabolic demands, leading to high mortality and frequent hospitalizations. Reliable assessment of cardiac function particularly left-ventricular volumes and ejection fraction from cine cardiac MRI is therefore critical for early diagnosis and treatment monitoring, yet manual delineation remains time-consuming and operator-dependent. Ejection fraction is the percentage of blood volume pumped from the left ventricle during each contraction. Ejection fraction can be calculated using the following equation:
+\[
+\mathrm{EF}(\%) \;=\; \frac{\mathrm{EDV}-\mathrm{ESV}}{\mathrm{EDV}} \times 100 .
+\]
+
+\noindent\textbf{where}
+\begin{itemize}
+    \item $\mathrm{EF}$: left-ventricular ejection fraction (percentage of blood ejected per cardiac cycle).
+    \item $\mathrm{EDV}$: end-diastolic volume, i.e., the maximum left-ventricular volume (at end diastole).
+    \item $\mathrm{ESV}$: end-systolic volume, i.e., the minimum left-ventricular volume (at end systole).
+\end{itemize}
+Blood volume can be calculated from the segmented left ventricle using the segmented area in each frame, using the following equations:
+\[
+V_F \;=\; \sum_{\text{slices}} A_{f,\text{slice}} \;\times\; t_{\text{slice}}
+\]
+\[
+A_f \;=\; N_{\text{LV pixels}} \;\times\; \bigl(\Delta x \,\Delta y\bigr)
+\]
+\noindent\textbf{where}
+\begin{itemize}
+    \item $V_F$: ventricular (LV) volume for a given frame (e.g., ED or ES).
+    \item $A_{f,\text{slice}}$: segmented LV cross-sectional area in a given slice for frame $f$.
+    \item $t_{\text{slice}}$: slice thickness (in mm) used to convert area to volume contribution.
+    \item $A_f$: LV area for frame $f$ (in $\mathrm{mm}^2$).
+    \item $N_{\text{LV pixels}}$: number of pixels classified as LV inside the segmentation mask.
+    \item $\Delta x,\, \Delta y$: in-plane pixel spacing along $x$ and $y$ (in mm/pixel), typically from image metadata.
+\end{itemize}
+Which means that by finding the best segmentation method, it means more accurate frame detection, leading to exact ejection fraction calculation to investigate the heart function.
+\section{Methodology}
+\subsection{\textbf{Main Objective and Pipeline}}
+The main objective of this work is to build an automated cardiac MRI analysis pipeline that (i) segments the left-ventricular (LV) cavity; (ii) derives LV area and volume across the cardiac cycle; (iii) automatically identifies end-diastolic (ED) and end-systolic (ES) frames based on maximum and minimum LV volume; and (iv) computes the ejection fraction (EF). To assess segmentation quality and its impact on functional measurements, we compare a classical segmentation approach with a U-Net-based machine learning model on the same dataset.
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.7, transform shape,
+    node distance=7mm and 10mm,
+    box/.style={rectangle, rounded corners=2mm, draw, align=center,
+                minimum width=2cm, minimum height=7mm, font=\scriptsize},
+    smallbox/.style={rectangle, rounded corners=2mm, draw, align=center,
+                minimum width=3.0cm, minimum height=7mm, font=\scriptsize},
+    arrow/.style={-Latex, line width=0.5pt}
+]
+\node[box] (input) {Cardiac MRI cine};
+\node[box, below=of input] (prep) {Preprocessing};
+\node[smallbox, below left=of prep] (classic) {Classical segmentation\\(SPF)};
+\node[smallbox, below right=of prep] (unet) {Machine learning segmentation\\(U-Net)};
+\node[box, below=14mm of prep] (mask) {LV mask per slice\\for each frame};
+\node[box, below=of mask] (area) {Area per slice};
+\node[box, below=of area] (vol) {Volume per frame};
+\node[box, below=of vol] (edes) {ED/ES detection};
+\node[box, below=of edes] (ef) {Ejection fraction};
+
+\draw[arrow] (input) -- (prep);
+\draw[arrow] (prep) -- (classic);
+\draw[arrow] (prep) -- (unet);
+\draw[arrow] (classic) |- (mask);
+\draw[arrow] (unet) |- (mask);
+\draw[arrow] (mask) -- (area);
+\draw[arrow] (area) -- (vol);
+\draw[arrow] (vol) -- (edes);
+\draw[arrow] (edes) -- (ef);
+\end{tikzpicture}
+\caption{\small \textbf{\textit{Pipeline for LV segmentation and ejection fraction estimation.}}}
+\label{fig:pipeline_ef}
+\end{figure}
+As shown in Fig.~\ref{fig:pipeline_ef}; First, cine cardiac MRI volumes from the ACDC dataset\cite{bernard_deep_2018} are preprocessed. Next, LV segmentation is performed using two alternative methods: (i) a classical image-processing approach and (ii) a U-Net model trained to produce a binary LV mask. For each frame, the LV area in each short-axis slice is computed from the number of segmented LV pixels and the in-plane pixel spacing, and the LV volume is obtained by summing slice-wise volumes across the stack using the slice thickness. The ED and ES frames are then detected as the frames with the maximum and minimum LV volumes, respectively. Finally, EF is computed from the resulting EDV and ESV.
+
+\subsection{\textbf{Segmentation Methods}}
+\subsubsection{Classical Segmentation Approach: Hybrid Local-Global SPF Active Contour \cite{soomro_segmentation_2017}}
+\label{sec:classical_spf}
+
+To provide a strong classical baseline for left-ventricle (LV) cavity segmentation in short-axis cine MRI, A \emph{region-based} active contour is implemented driven by a \emph{hybrid Signed Pressure Force (SPF)}. Unlike edge-based snakes that rely on image gradients and therefore degrade under weak edges, noise, and blurred boundaries, region-based formulations evolve the contour using intensity statistics computed inside/outside the evolving curve. This is particularly relevant in cardiac MRI, where intensity inhomogeneity and weak endocardial boundaries are common.  \\
+Chan-Vese \cite{chan_active_2001} is a widely used global region-based active contour that does not depend on image gradients for stopping; instead, it fits piecewise-constant intensity models inside/outside the contour. However, purely global region statistics can fail in the presence of intensity inhomogeneity. The hybrid SPF strategy addresses this by combining (i) global statistics that preserve robustness when foreground/background differ strongly and (ii) local statistics that adapt to spatially varying intensities.
+
+\paragraph{Hybrid SPF Formulation}
+Let $\phi$ be the level-set function whose zero level defines the evolving contour. We compute:
+\begin{itemize}
+    \item \textbf{Global intensity descriptors:} mean intensities inside/outside the contour, and additional \emph{split means} (two inside, two outside) to better model heterogeneous distributions.
+    \item \textbf{Local intensity descriptors:} local mean intensity fields $u_1(x)$ and $u_2(x)$ estimated in a neighbourhood around each pixel to handle spatial inhomogeneity.
+\end{itemize}
+
+A global SPF term and a local SPF term are formed from these descriptors and combined additively:
+\begin{equation}
+\mathrm{spf}_{LG}(x)
+= \lambda_g\,\mathrm{spf}_{global}(x) + \lambda_l\,\mathrm{spf}_{local}(x),
+\qquad \lambda_g,\lambda_l \ge 0,
+\label{eq:spf_lg}
+\end{equation}
+where $\lambda_g$ and $\lambda_l$ weight the contribution of global and local forces, respectively. In practice, $\mathrm{spf}_{LG}$ is normalized to $[-1,1]$ for stability.
+
+\paragraph{Level-set Evolution}
+Starting from an initialization $\phi_0$ (obtained from a coarse thresholding-based mask and converted to a signed distance-like function), the contour is evolved by a curvature-regularized PDE:
+\begin{equation}
+\frac{\partial \phi}{\partial t}
+=
+\delta_\epsilon(\phi)\Big(\mathrm{spf}_{LG}(I)\,|\nabla\phi| + \mu\,\kappa(\phi)\Big),
+\label{eq:levelset_update}
+\end{equation}
+where $\delta_\epsilon(\cdot)$ is a smooth Dirac delta approximation, $\mu$ controls regularization, and $\kappa(\phi)=\mathrm{div}\!\big(\nabla\phi/|\nabla\phi|\big)$ is the mean curvature term. After convergence, the binary segmentation is obtained as $\hat{M}=\mathbb{1}[\phi>0]$ and refined using morphological closing, hole filling, and largest-component selection to keep the LV cavity.
+
+\paragraph{Comparison and Rationale for Choosing SPF.}
+Table~\ref{tab:classical_compare} summarizes the qualitative comparison motivating the hybrid SPF baseline.
+\begin{table}[H]
+\centering
+\caption{Qualitative comparison of classical active contour variants.}
+\label{tab:classical_compare}
+\begin{tabularx}{\linewidth}{lXXX}
+\hline
+\textbf{Aspect} & \textbf{Gradient-based} & \textbf{Chan--Vese} & \textbf{Hybrid SPF}\\
+\hline
+Uses image gradient & Yes & No & No \\
+Weak edges / blur & Poor & Moderate & Excellent \\
+Intensity inhomogeneity & No & No & Yes (local term) \\
+Noise robustness & Sensitive & Good & Very good \\
+Initialization sensitivity & High & Medium & Lower \\
+\hline
+\end{tabularx}
+\end{table}
+
+Overall, the hybrid local--global SPF contour was selected as the classical method because it explicitly targets the two dominant difficulties in cardiac MRI segmentation: weak boundaries and intensity inhomogeneity, while maintaining the advantages of region-based level-set evolution (topology changes, smooth contours, and no dependence on edge stopping).
+
+\subsubsection{Machine Learning Approach: U-Net for LV Segmentation}
+In addition to the classical SPF-based active contour, A machine learning baseline is implemented based on U-Net to segment the left-ventricle (LV) cavity from cine cardiac MRI. This choice follows the project objective of comparing classical and machine-learning segmentation approaches on the same dataset and preprocessing pipeline, and it is consistent with prior LV segmentation studies using U-Net variants.
+
+\paragraph{Architecture}
+We use an encoder--decoder U-Net with skip connections. Each stage uses a \texttt{DoubleConv} block consisting of two repeated layers:
+\[
+\text{Conv}(3\times3,\text{pad}=1)\rightarrow \text{BN}\rightarrow \text{ReLU},
+\]
+and downsampling is performed via $2\times2$ max-pooling. The decoder upsamples with transposed convolutions (kernel $2$, stride $2$), concatenates the corresponding encoder features (skip connection), and applies another \texttt{DoubleConv}. A final $1\times 1$ convolution produces a single-channel logit map, followed by a sigmoid to obtain probabilities. \cite{ronneberger_u-net_2015}
+
+\paragraph{Model Variants}
+To study the accuracy--efficiency trade-off, we considered three U-Net variants following the modifications in \cite{charmchi_optimizing_2018}:
+(i) an \emph{Original U-Net} with channel progression $[64,128,256,512]$,
+(ii) a \emph{Shallow U-Net} that removes lower encoder levels to reduce parameter count,
+and (iii) a \emph{Uniform-filter U-Net} where the first two \texttt{DoubleConv} blocks are replaced by fixed uniform $3\times3$ kernels (all entries $1/9$) with frozen weights. 
+
+\paragraph{Training and Augmentation}
+Because the training split is limited, we apply data augmentation jointly to images and masks to improve generalization. The augmentation includes elastic deformation (probability $0.7$, with $\alpha=80$ and $\sigma=10$), random rotation in $[-15^\circ, +15^\circ]$ (probability $0.5$), random horizontal flip (probability $0.5$), and brightness adjustment with factor $b\in[0.8,1.2]$ (probability $0.5$).
+
+\paragraph{Inference and Binarization}
+At test/inference time, augmentation is disabled and each slice is processed deterministically in evaluation mode. Probability maps are converted into binary LV masks using a fixed threshold of $0.5$:
+\[
+\hat{Y}(i,j)=\mathbb{1}\big[p(i,j)\ge 0.5\big].
+\]
+This binarized mask is then used for downstream evaluation and for computing area/volume curves needed for ED/ES detection and EF estimation.
+
+\section{Experimental Setup and Results}
+\subsection{\textbf{Dataset}}
+The used data is the ACDC challenge dataset \cite{bernard_deep_2018} which includes 150 patient samples divided into 100 for training and 50 for testing. Each patient folder includes the full 4D cine volume, ED frame and ES frame each accompanied with it's ground truth segmented mask.
+\subsection{\textbf{Data Preprocessing}}
+A unified preprocessing framework is used for a fair comparison between the different approaches, including multiple steps, including the following:
+\paragraph{Min-Max Normalization}
+Each slice is converted to \texttt{float32} and normalized to the range $[0,1]$ using min--max scaling:
+\[
+I_{\text{norm}} = \frac{I - \min(I)}{\max(I)-\min(I)} ,
+\]
+where $I$ denotes the original slice intensities. If $\max(I)=\min(I)$ (constant-intensity slice), the slice is left unchanged.
+
+\paragraph{Contrast Enhancement (CLAHE)}
+After normalization, we apply Contrast Limited Adaptive Histogram Equalization (CLAHE) to enhance local contrast and improve boundary visibility. The normalized slice is mapped to 8-bit intensities, CLAHE is applied with a clip limit of $2.0$ and a tile grid size of $8 \times 8$, and the output is rescaled back to $[0,1]$. This step mitigates intensity non-uniformity and improves the visibility of the LV cavity across patients and frames.
+
+\paragraph{Data Augmentation (training only)}
+When training the U-Net, an optional augmentation stage is applied to the image and its corresponding mask jointly to preserve pixel-wise alignment. We use a composition of (i) elastic deformation, (ii) small rotations in the range $[-15^\circ,15^\circ]$, and (iii) translations up to $\pm 10\%$ of the image size in both $x$ and $y$. Augmentation is enabled only for the training split and is disabled during validation and inference.
+
+\paragraph{2D and 4D Handling}
+For 2D processing, the pipeline directly outputs the normalized and CLAHE-enhanced slice (and the augmented mask if enabled). For 4D cine volumes with shape $(H,W,Z,T)$, preprocessing is applied slice-by-slice across all spatial slices $z \in \{1,\ldots,Z\}$ and time frames $t \in \{1,\ldots,T\}$, producing a processed volume of the same shape. This uniform handling allows the same preprocessing to be used during U-Net training (2D slices) and during full-volume inference for ED/ES detection and EF computation.
+\subsection{\textbf{Evaluation Metrics}}
+To evaluate segmentation quality, we compare the predicted binary LV mask $\hat{Y}$ with the ground-truth mask $Y$ using three complementary metrics: Dice coefficient, Intersection-over-Union (IoU), and the Hausdorff distance. In all cases, masks are binarized prior to evaluation (i.e., pixels are treated as foreground if their value is $>0$). For numerical stability, a small constant $\varepsilon=10^{-8}$ is used.
+
+\paragraph{Dice Coefficient}
+Dice measures spatial overlap by twice the intersection divided by the total foreground mass:
+\begin{equation}
+\mathrm{Dice}(Y,\hat{Y}) = 
+\frac{2\,|Y \cap \hat{Y}|}{|Y| + |\hat{Y}| + \varepsilon}.
+\end{equation}
+
+\paragraph{Intersection-over-Union (IoU)}
+IoU (Jaccard index) evaluates segmentation accuracy by the ratio between the intersection and the union:
+\begin{equation}
+\mathrm{IoU}(Y,\hat{Y}) =
+\frac{|Y \cap \hat{Y}|}{|Y \cup \hat{Y}| + \varepsilon}.
+\end{equation}
+Similarly, if the union is empty (no foreground pixels in either mask), IoU is set to $1.0$.
+
+\paragraph{Hausdorff Distance}
+To quantify the largest boundary mismatch, we compute a symmetric Hausdorff distance between two binary masks using Euclidean distance transforms. Let $S(Y)$ and $S(\hat{Y})$ denote the sets of foreground pixels of the two masks. The directed Hausdorff distance is
+\begin{equation}
+h(S(Y), S(\hat{Y})) = \max_{p \in S(Y)} \min_{q \in S(\hat{Y})} \|p-q\|_2,
+\end{equation}
+and the (symmetric) Hausdorff distance is
+\begin{equation}
+\mathrm{HD}(Y,\hat{Y}) = \max\big(h(S(Y),S(\hat{Y})),\; h(S(\hat{Y}),S(Y))\big).
+\end{equation}
+In our implementation, the nearest-neighbour distances are obtained efficiently via distance transforms, and if one mask is empty the corresponding directed distance is set to $0$.
+
+\paragraph{Reporting}
+Metrics are computed per 2D slice and then aggregated (mean over slices) to compare the classical SPF method and the U-Net model on the same dataset and preprocessing pipeline.
+\subsection{\textbf{Experimental Results}}
+Although SPF approach achieved a good dice score of almost 0.8 showing the following results:
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\linewidth]{spf algorithm.PNG}
+    \caption{\small{Sample SPF segmentation of one slice from patient005.}}
+    \label{fig:spf_patient005}
+\end{figure}
+But the U-Net still shows better and faster results.
+The experiments for comparing the different architectures in \cite{charmchi_optimizing_2018} shows the following results:
+\begin{figure}[H]
+\centering
+\begin{subfigure}[b]{0.32\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{original_best (1).png}
+    \caption{Original U-Net}
+    \label{fig:unet_original_vis}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.32\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{shallow_best (1).png}
+    \caption{Shallow U-Net}
+    \label{fig:unet_shallow_vis}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.32\linewidth}
+    \centering
+    \includegraphics[width=\linewidth]{uniform_best (1).png}
+    \caption{Uniform U-Net}
+    \label{fig:unet_uniform_vis}
+\end{subfigure}
+\caption{Qualitative LV segmentation examples for three U-Net variants (ground-truth contour in green, prediction in red).}
+\label{fig:unet_variants_qual}
+\end{figure}
+Accompanied with the quantitative metrics listed in the following table: 
+
+\begin{table}[H]
+\centering
+\caption{U-Net variants (overlap + speed).}
+\label{tab:unet_variants_small}
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{lccc}
+\toprule
+Variant & Dice & Jaccard & Train (min)\\
+\midrule
+Original & $0.6319$ & $0.5371$ & 8.43\\
+Shallow  & $0.6833$ & $0.5784$ & 4.56\\
+Uniform  & $0.7522$ & $0.6612$ & 7.66\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Although the Original U-Net achieves the highest validation Dice, Table II shows that it generalizes less effectively on the test set, suggesting mild overfitting. In contrast, the Uniform U-Net attains the best test performance (Dice and Jaccard), indicating improved robustness across subjects and imaging variations, consistent with the architectural comparison reported in \cite{charmchi_optimizing_2018}. The Shallow U-Net provides the best efficiency trade-off, cutting training time nearly in half while maintaining competitive overlap metrics. Across all variants, inference remains extremely fast (on the order of milliseconds per slice), supporting the use of U-Net-based segmentation for downstream volumetric analysis (ED/ES detection and EF computation). Qualitatively (Fig.~\ref{fig:unet_variants_qual}), the predicted contours closely follow the LV cavity boundary with small residual boundary mismatches.
+
+\FloatBarrier
+\subsection{ED/ES Detection and EF Calculation}
+\label{sec:results_ef}
+
+\begin{figure}[!t]
+\centering
+
+% Row 1: training logs
+\begin{subfigure}[b]{0.49\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{"model scores.PNG"}
+  \caption{Training log (run A)}
+  \label{best}
+\end{subfigure}\hfill
+\begin{subfigure}[b]{0.49\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{"model scores 2.PNG"}
+  \caption{Training log (run B).}
+\end{subfigure}
+
+\vspace{1mm}
+
+% Row 2: ED/ES detection
+\begin{subfigure}[b]{0.49\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{"frames detection.PNG"}
+  \caption{ED/ES detection (patient001).}
+  \label{ed_es_detection1}
+\end{subfigure}\hfill
+\begin{subfigure}[b]{0.49\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{"frames detection patient 13.PNG"}
+  \caption{ED/ES detection (patient013).}
+  \label{ed_es_detection13}
+\end{subfigure}
+
+\vspace{1mm}
+
+% Row 3: volume curves
+\begin{subfigure}[b]{0.49\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{"frames volume.png"}
+  \caption{LV volume curve (patient001).}
+  \label{fig:lv_volume_curves1}
+\end{subfigure}\hfill
+\begin{subfigure}[b]{0.49\linewidth}
+  \centering
+  \includegraphics[width=\linewidth]{"frames volume patient 13.png"}
+  \caption{LV volume curve (patient013).}
+  \label{fig:lv_volume_curves13}
+\end{subfigure}
+
+\caption{End-to-end functional analysis from segmentation. The trained U-Net is used to segment all frames, compute LV volume per frame, detect ED (max volume) and ES (min volume), and estimate ejection fraction (EF).}
+\label{fig:ef_results}
+\end{figure}
+
+After training, the best U-Net checkpoint (Fig.~\ref{best}) is used to segment all slices across all cine frames. LV area is computed from the predicted masks using pixel spacing, and LV volume is obtained per frame by summing slice-wise contributions using slice thickness. The resulting LV volume curves (Fig.~\ref{fig:lv_volume_curves1}) enable automatic ED/ES detection (Fig.~\ref{ed_es_detection1}). For patient001, ED is detected at frame 01 with $\mathrm{EDV}\approx 312.21$~mL and ES at frame 12 with $\mathrm{ESV}\approx 248.44$~mL, yielding $\mathrm{EF}\approx 20.43\%$. For patient013, ED is detected at frame 01 ($\mathrm{EDV}\approx 277.60$~mL) and ES at frame 14 ($\mathrm{ESV}\approx 195.79$~mL), yielding $\mathrm{EF}\approx 29.47\%$.
+
+\section{Conclusion}
+This report presents an end-to-end ACDC cine MRI pipeline for LV functional assessment, comparing a hybrid SPF active contour with a U-Net model. While SPF can perform well on some slices, U-Net provides more consistent segmentation and faster inference, enabling full 4D processing to derive volume curves, detect ED/ES (max/min volume), and compute EF reliably.
+\bibliographystyle{ieeetr}
+\bibliography{references}
+\end{document}
